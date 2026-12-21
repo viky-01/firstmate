@@ -1,0 +1,4 @@
+fix: prohibit validation auto-approval in supervision steers
+
+Fixes #9171
+

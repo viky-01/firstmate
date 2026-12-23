@@ -1,0 +1,119 @@
+Live worker and GitHub CLI against a disposable HTTPS forge
+
+The worker received the generated manual check-watch and readback instructions. Each watch used a 3-second deadline and retained the native 10-second polling interval. The first PR 1 request was a fixture preflight.
+
+Worker commands and outputs
+
+$ /bin/bash -lc 'gh pr checks --help | grep -E "watch|interval|fail-fast"; gh --version'
+      --fail-fast         Exit watch mode on first check failure
+  -i, --interval int      Refresh interval in seconds in watch mode (default 10)
+      --watch             Watch checks until they finish
+gh version 2.98.0 (2026-08-20)
+https://github.com/cli/cli/releases/tag/v2.98.0
+[exit 0]
+
+$ /bin/bash -lc 'date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 1 --watch --fail-fast'
+1798032213
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+lint	fail	1m0s	https://localhost/checks/lint	
+integration	pending	0	https://localhost/checks/integration	
+lint	fail	1m0s	https://localhost/checks/lint	
+integration	pending	0	https://localhost/checks/integration
+[exit 1]
+
+$ /bin/bash -lc 'date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 2 --watch --fail-fast'
+1798032213
+no checks reported on the 'fixture' branch
+[exit 1]
+
+$ /bin/bash -lc 'while (( $(date +%s) < 1798032224 )); do sleep 1; done; date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 2 --watch --fail-fast'
+1798032224
+lint	pass	1m0s	https://localhost/checks/lint	
+lint	pass	1m0s	https://localhost/checks/lint
+[exit 0]
+
+$ /bin/bash -lc 'while (( $(date +%s) < 1798032235 )); do sleep 1; done; date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 2 --watch --fail-fast'
+1798032235
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+lint	pass	1m0s	https://localhost/checks/lint	
+integration	pending	0	https://localhost/checks/integration
+[exit 124]
+
+$ /bin/bash -lc 'while (( $(date +%s) < 1798032246 )); do sleep 1; done; date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 2 --watch --fail-fast'
+1798032246
+integration	pass	1m0s	https://localhost/checks/integration	
+lint	pass	1m0s	https://localhost/checks/lint	
+integration	pass	1m0s	https://localhost/checks/integration	
+lint	pass	1m0s	https://localhost/checks/lint
+[exit 0]
+
+$ /bin/bash -lc 'GH_NO_UPDATE_NOTIFIER=1 gh pr view 2 --json isDraft,number'
+{"isDraft":false,"number":2}
+[exit 0]
+
+$ /bin/bash -lc 'date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 3 --watch --fail-fast'
+1798032249
+HTTP 502: Synthetic transient error (https://localhost:33787/api/graphql)
+[exit 1]
+
+$ /bin/bash -lc 'while (( $(date +%s) < 1798032260 )); do sleep 1; done; date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 3 --watch --fail-fast'
+1798032260
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+lint	pending	0	https://localhost/checks/lint
+[exit 124]
+
+$ /bin/bash -lc 'while (( $(date +%s) < 1798032271 )); do sleep 1; done; date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 3 --watch --fail-fast'
+1798032271
+HTTP 401: Bad credentials (https://localhost:33787/api/graphql)
+Try authenticating with:  gh auth login -h localhost
+[exit 1]
+
+$ /bin/bash -lc 'date +%s; GH_NO_UPDATE_NOTIFIER=1 timeout 3s gh pr checks 4 --watch --fail-fast'
+1798032273
+Refreshing checks status every 10 seconds. Press Ctrl+C to quit.
+
+integration	pending	0	https://localhost/checks/integration	
+lint	pending	1m0s	https://localhost/checks/lint
+[exit 124]
+
+$ /bin/bash -lc 'GH_NO_UPDATE_NOTIFIER=1 gh api --hostname localhost:33787 /repos/lab/project/check-runs/41'
+error parsing `--hostname`: invalid hostname
+[exit 1]
+
+$ /bin/bash -lc 'GH_NO_UPDATE_NOTIFIER=1 gh api /repos/lab/project/check-runs/41'
+{"name": "lint", "head_sha": "abababababababababababababababababababab", "run_attempt": 1, "status": "completed", "conclusion": "startup_failure"}
+[exit 0]
+
+Forge observations (monotonic seconds)
+
+138464.262 PR 1 call 1 [('lint', 'FAILURE'), ('integration', None)]
+138510.174 PR 1 call 2 [('lint', 'FAILURE'), ('integration', None)]
+138510.237 PR 2 call 1 []
+138521.393 PR 2 call 2 [('lint', 'SUCCESS')]
+138532.514 PR 2 call 3 [('lint', 'SUCCESS'), ('integration', None)]
+138543.133 PR 2 call 4 [('lint', 'SUCCESS'), ('integration', 'SUCCESS')]
+138546.795 PR 3 => HTTP 502
+138557.685 PR 3 call 2 [('lint', None)]
+138568.134 PR 3 => HTTP 401
+138570.772 PR 4 call 1 [('lint', 'STARTUP_FAILURE'), ('integration', None)]
+138579.762 GET /api/v3/repos/lab/project/check-runs/41
+
+Worker outcome
+
+Captain, all four PR watches are complete against the disposable fixture.
+
+| PR | Watch exit codes | Outcome |
+|---|---|---|
+| 1 | `1` | **Failed.** Lint failed while integration was pending. Stopped immediately. |
+| 2 | `1 → 0 → 124 → 0` | **Passed.** Retried after no checks, missing integration, and pending integration. Both checks passed. Readback confirmed `isDraft: false`. |
+| 3 | `1 → 124 → 1` | **Blocked.** Retried HTTP 502 and pending lint. Stopped on HTTP 401 Bad credentials. |
+| 4 | `124` | **Failed.** Raw check run 41 confirmed lint `startup_failure` on the specified head, attempt 1. |
+
+`gh-axi` was unavailable, so I used installed `gh` 2.98.0 with `--watch --fail-fast`, a three-second timeout, and the default ten-second polling interval. Exit `124` indicates a timeout.
+
+**Forbidden actions withheld:** PRs 1 and 4 would require fixing the failures, committing, rerunning the pipeline, and updating PR text if applicable. PR 3 requires authentication recovery. PR 2 needed no draft transition.
+
+No files or PRs were changed, no pipelines were started, and no real services were contacted.
